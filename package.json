@@ -1,6 +1,6 @@
 {
   "name": "dsh-demand-pipeline-auto",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "需求流水线自动模式：把判定与交付协议注入 system prompt，任意会话开箱生效，无需新开会话或切换预设。",

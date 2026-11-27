@@ -70,6 +70,7 @@ cp -r dsh-demand-pipeline/skill ~/.dsh/skills/demand-pipeline
 
 ## 版本
 
+0.2.0 — 新增上下文旅程判定：萃取优先、动手前确认代码状态（`git status` / `git diff --stat`）、记忆与代码冲突的裁决顺序。
 0.1.0 — 首个版本，注入判定协议与复杂流程步骤。
 
 ## License
