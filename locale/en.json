@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Demand pipeline auto",
+    "description": "Injects the demand-triage and delivery protocol as a standing system-prompt section, so every session in the profile follows it out of the box — no new session and no preset switch required. Simple requests are done directly, medium ones must come with a change list and real verification, and only complex ones take the multi-agent pipeline. It injects text only and ships no role tools, so role boundaries are advisory; use the Demand pipeline preset when the tech lead must be unable to write files by capability."
+  }
+}
