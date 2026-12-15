@@ -63,13 +63,18 @@ cp -r dsh-demand-pipeline/skill ~/.dsh/skills/demand-pipeline
 ## 已知限制
 
 - **角色边界是软的**：本插件不提供固定角色派单工具，技术负责人"不写代码"只是文本约束。要能力层面的硬边界，请用 preset。
-- 协议段每次请求约占 1200 token。
+- **只注入顶层会话**：子 agent（SessionHeader.origin 为 `subagent`）不会收到这份协议，避免与它们的角色指令冲突；探测失败时靠协议文本开头的自排除语句兜底。
+- **Minimal preset 不生效**：它声明了 `complete: true` 的 persona 段，会排除其它 system prompt 段，包括本协议。
+- 协议段每次请求约占 1800 token。
 - 与其它修改 system prompt 的插件共享命名空间；本插件 section 名为 `demand-pipeline-auto:protocol`，order 89。
 - 只能按 profile 开启或关闭，不支持按会话开关。
 - 注入的协议会改变 system prompt 前缀，导致该会话命中不了已有 KV 缓存，首轮会慢一些。
+- 需要 DSH `^0.3.0-rc.2`（`engines.dsh`）；低于该版本会被拒绝加载。
+- 自定义 `protocol` 文本按字面量处理（注册时 `interpolate: false`），`{{...}}` 不会被当作变量解析。
 
 ## 版本
 
+0.3.0 — 适配 DSH 0.3.0-rc.2（声明 `engines.dsh`）；只向顶层会话注入、子 agent 自排除；协议注册加 `interpolate: false`；新增开工自检与四条降级路径、两段式判定与纯机械替换例外、三路 diff 取证。
 0.2.0 — 新增上下文旅程判定：萃取优先、动手前确认代码状态（`git status` / `git diff --stat`）、记忆与代码冲突的裁决顺序。
 0.1.0 — 首个版本，注入判定协议与复杂流程步骤。
 

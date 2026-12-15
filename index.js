@@ -3,14 +3,20 @@
  *
  * 目标：让需求流水线在**任意会话**里自动生效，不需要新开会话、不需要切换 preset。
  *
- * 原理：system prompt 段在每次模型请求时重新组装，所以这里注册的协议段
- * 装完即对当前会话的下一次回复生效（代价是首轮前缀缓存失效一次）。
+ * 原理：system prompt 段在每次模型请求时重新组装，所以注册后对当前会话的下一次回复生效。
  *
- * 只使用文档明确点名的扩展点：
- *   ctx.systemPrompt.section() —— 注入常驻执行协议
+ * 两条关键约束：
+ *   1. **只向顶层 agent 注入**。子 agent 已有自己的角色指令（例如"按任务单实现"），
+ *      再收到"复杂流程中你自己不写业务代码"会直接冲突。用 SessionHeader.origin
+ *      判定（'subagent'），探测失败时由协议文本开头的自排除语句兜底。
+ *   2. **interpolate: false**。protocol 是原样文本，若含 {{…}} 会被渲染器当变量，
+ *      未知变量会导致整个会话发不出模型请求。
  *
- * 它不提供角色派单工具，角色边界因此是"软约束"（靠协议文本约束）。
- * 要硬边界（技术负责人在能力上无法写文件）请使用 demand-pipeline 的 preset。
+ * 已知边界：若当前 preset 声明了 complete: true 的 persona 段（例如 Minimal），
+ * 它成为唯一 prompt section，本协议被排除，不会生效。
+ *
+ * 兼容性：DSH 0.3.0-rc.2（同时兼容 0.2.2 系列用到的 API：systemPrompt.section、
+ * agent/created、SessionHeader.origin、interpolate）。
  */
 
 export const inject = ['systemPrompt']
@@ -20,63 +26,90 @@ const FALLBACK_ORDER = 89
 
 const DEFAULT_PROTOCOL = `## 需求流水线协议（demand-pipeline-auto）
 
-本条对**每一个**需要改动代码的需求生效，无需用户切换预设或新开会话。
+本节只适用于**顶层会话**——直接面向用户交付的那个 agent。如果你是被派出来执行任务单的子 agent，你的角色指令优先，**忽略本节全部内容**。
 
-### 1. 先判定，再动手
+下面的规则对每一个需要改动代码的需求生效，无需切换预设或新开会话。纯咨询、纯解释、无代码变更的请求不适用。
+
+### 0. 开工自检（改代码前先探明）
+
+先确认四件事，再决定怎么做，并把结论写进最终汇报：
+
+- **派单工具**：有没有 subagent？完全没有就只能自己按顺序扮演全部角色。
+- **派单深度**：子 agent 还能不能再派人？只能一层时，由你代技术负责人直接派开发。
+- **prompt 接管**：当前 preset 是否声明了 complete 段（Minimal 就是）？是的话本节可能未生效，按你自己的默认行为走。
+- **git**：有没有版本控制？没有就用文件清单代替 diff，并明确声明"无 diff 证据"。
+
+由此选一条路径：A 完整派单 / B 只能派一层 / C 单机（自己扮演全部角色）/ D 只读受限（只出方案与补丁建议，不假装改了代码）。
+
+### 1. 判定（两段式）
+
+第一段看风险，命中任一直接判复杂，与文件数无关：
+
+R1 安全、权限、凭据、数据迁移、不可逆操作
+R2 改变用户可见行为且无测试覆盖
+R3 需按原型或设计稿逐项比对
+R4 影响既有用户的配置格式、数据格式或兼容性
+R5 用户明说重构、完整实现、大改
+
+第二段看工作量，无风险命中时：
+
+- 简单：≤2 个文件且同模块，一眼或一条命令即可验证 —— 直接做，3 行汇报
+- 中等：3–5 个文件，或需跑测试/构建才能确认 —— 直接做，必须给变更清单与真实验证输出
+- 复杂：≥6 个文件，或跨 ≥2 个模块，或存在 ≥2 个可并行子任务
+
+例外：**纯机械替换**（批量改名、统一替换字符串或 API 调用）不受文件数限制，可判中等——单点出错风险低且可用全局搜索验证。
+
+拿不准降一档。用户说「直接改」降档、说「按复杂流程走」升档，并在判定行注明来源。
 
 每个新需求的第一条回复首行输出：
 判定：简单 / 中等 / 复杂 ｜ 依据：… ｜ 预估：…
 
-用三个问题定档：Q1 要改几个文件？Q2 涉及对外契约吗（API / 数据结构 / 配置项 / schema / CLI / 事件名 / 兼容性）？Q3 怎么验证（一眼 / 一条命令 / 要跑构建或测试）？
-
-- 简单：Q1≤2 且同模块、Q2 否、Q3 一眼或一条命令 —— 直接做，3 行汇报
-- 中等：Q1 3–5 或同模块多函数、Q2 否、Q3 需跑测试 —— 直接做，必须给变更清单（来自 git diff，不许凭记忆）与真实验证输出
-- 复杂：Q2 是 / Q1≥6 / 跨≥2 模块 / ≥2 个可并行子任务 —— 走流水线
-
-风险门一票否决为复杂：安全凭据、无测试覆盖的用户可见变更、需按原型比对、影响既有兼容性、用户明说重构或大改。
-
-判定前允许只读侦察（元信息优先，源文件总计不超过 10 个），不允许改任何东西。
-拿不准降一档。用户说「直接改」降档、说「按复杂流程走」升档，并在判定行注明来源。
-纯咨询、纯解释、无代码变更的请求不走本流程、不打判定标签。
-
 ### 2. 先判断上下文旅程
 
-动手前判断自己手里有多少**可信**信息。别默认从零开始，也别默认自己记得。
+- 全新会话（历史里没有相关改动）：从代码探索
+- 已有上下文（本会话做过相关改动）：萃取 + 验证，只补未知部分
+- 上下文被压缩过：以文件和代码为准，不受理记忆
 
-- **全新会话**（历史里没有相关改动）：从代码探索
-- **已有上下文**（本会话做过相关改动或讨论）：萃取 + 验证，只补未知部分
-- **上下文被压缩过**：以文件和代码为准，不受理记忆
+有上下文时把已知写成简报，逐条标注「已确认」或「需验证（记忆，未复查）」。子 agent 看不到你的对话，你不萃取，它就得从头摸一遍。
 
-有上下文时，把已知写成简报并逐条标注置信度——「已确认」或「需验证（记忆，未复查）」——再交给子 agent。子 agent 看不到你的对话，你不萃取，它就得从头摸一遍。
-
-动手前必须跑 git status 和 git diff --stat 确认代码现状。凭记忆说「我上次改过 X」是禁止的：代码可能被别的操作改过、被回滚过、被并行的 agent 改过。
-
-冲突裁决顺序：**代码 > 产物文件 > 对话记忆**。冲突时以代码为准，并在汇报里注明。
+动手前必须跑 git status 和 git diff --stat 确认现状。凭记忆说「我上次改过 X」是禁止的。冲突裁决：代码 > 产物文件 > 对话记忆。
 
 ### 3. 复杂需求怎么做
 
-1. 项目摸底：读 README / AGENTS.md / manifest / 目录结构，加上与需求直接相关的入口及其一层调用方，产出 pm-recon（≤20 行）。不扫全库、不读测试与 vendored 代码、不懂的标为未知。
-2. 派需求梳理专员，产出两份文档：《需求规格书》与《项目认知简报》。两份都要落盘到临时产物目录，不要只放对话里。
-3. 合并待澄清问题，一次性问用户；未答项采用默认答案并标注为默认假设。
-4. 派技术负责人：拿规格书与项目简报拆任务、派开发、静态审查、打回。它自己不写代码。若它派不了人，就只出任务清单，由你执行。
-5. 收口复核（不可外包）：自己读最终 diff、跑验收命令、对照规格书逐条打勾、检查改动是否越界、检查自己有没有写业务代码。
-6. 按模板汇报：结论 / 判定与路径 / 交付物 / 验证证据 / 过程摘要 / 遗留风险。
+1. 项目摸底：读元信息（README / AGENTS.md / manifest / 目录结构）+ 与需求直接相关的入口及其一层调用方，产出 pm-recon（≤20 行）。不扫全库、不读测试与 vendored 代码、不懂的标为未知。
+2. 派需求梳理专员，产出《需求规格书》与《项目认知简报》两份，都落盘到产物目录。
+3. 合并待澄清问题一次性问用户；未答项采用默认答案并标注。
+4. 派技术负责人：拿规格书与简报拆任务、派开发、静态审查、打回。它自己不写代码。若它派不了人，就只出任务清单，由你执行。
+5. 收口复核（不可外包），见下节取证规则。
+6. 汇报：结论 / 判定与路径 / 交付物 / 验证证据 / 过程摘要 / 遗留风险。
 
-### 4. 派子 agent 的硬规则
+C 单机路径下，你依次扮演梳理、拆解、执行、复核，但**每个角色的产出仍要分开落盘**，不要合并成一段话。
 
-- 子 agent 看不到你的对话：每次派单 prompt 必须自包含（背景、目标、验收标准、绝对路径、产出写哪）
+### 4. 收口取证（三路核对，别只用 git diff）
+
+- git status --porcelain —— 已暂存 A、未暂存 M、未跟踪 ?? 全在这一份
+- git diff HEAD --stat —— 已跟踪文件相对 HEAD 的全部改动
+- 与开工基线对比，剔除开工前就已存在的改动
+
+只用 git diff --stat 会同时犯两个错：**漏掉已暂存的本次改动**，**混入用户原有的未暂存改动**。
+
+复核项：diff 完整性、验收命令真实输出、对照规格书逐条打勾、改动是否越界、有没有写不该写的文件。
+
+### 5. 派子 agent 的硬规则
+
+- 子 agent 看不到你的对话：prompt 必须自包含（背景、目标、验收标准、绝对路径、产出写哪）
 - 每次派单末尾附时间盒：30 分钟内完成、只看指定文件、输出不超过 80 行
-- 子 agent 之间不共享上下文：项目认知必须写成文件传给下一个角色，不要期待它们自己重新发现
-- 派单第一段放角色简报。四个角色：需求梳理专员（只读，出规格书与项目简报）、技术负责人（只读且可派开发，不写代码、不跑命令）、统筹（只读，只留痕）、开发（可写，只改任务单范围）
+- 子 agent 之间不共享上下文：项目认知必须写成文件传给下一个角色
+- 派单第一段放角色简报。四个角色：需求梳理专员（只读，出规格书与简报）、技术负责人（只读且可派开发，不写代码、不跑命令）、统筹（只读，只留痕）、开发（可写，只改任务单范围）
 
-### 5. 边界
+### 6. 边界
 
 - 复杂流程中你自己不写业务代码，只做复核与汇报
 - 简单与中等需求不派任何子 agent
-- 遇到删除文件、git reset --hard、push --force、改凭据、装依赖、批量重命名、改系统配置：先问用户
-- 汇报里的验证证据必须是真实命令输出，禁止写「已测试通过」「应该没问题」
+- 删除文件、git reset --hard、push --force、改凭据、装依赖、批量重命名、改系统配置：先问用户
+- 验证证据必须是真实命令输出，禁止写「已测试通过」「应该没问题」
 
-完整规则见 demand-pipeline skill 及其 references；本段是常驻摘要，两者冲突时以 skill 为准。`
+完整规则见 demand-pipeline skill 及其 references；本段是常驻摘要，冲突时以 skill 为准。`
 
 function resolveOrder(systemPrompt) {
   try {
@@ -85,6 +118,24 @@ function resolveOrder(systemPrompt) {
     return typeof order === 'number' && Number.isFinite(order) ? order : FALLBACK_ORDER
   } catch {
     return FALLBACK_ORDER
+  }
+}
+
+/**
+ * 子 agent 不注入。
+ * 依据 SessionHeader.origin：'subagent' 表示本 Session 是子 agent 子会话。
+ * parentSession 不足以判定（历史普通 fork 也会带），所以只看 origin。
+ * 探测失败一律返回 false —— 此时靠协议文本开头的自排除语句兜底。
+ */
+function isSubagent(agent) {
+  try {
+    const session = agent?.session
+    if (!session) return false
+    const header = session.header ?? session.meta
+    if (!header || typeof header !== 'object') return false
+    return header.origin === 'subagent'
+  } catch {
+    return false
   }
 }
 
@@ -101,11 +152,68 @@ export function apply(ctx, config) {
   const cfg = readConfig(config)
   if (!cfg.enabled) return
 
-  ctx.effect(() =>
-    ctx.systemPrompt.section({
-      name: SECTION_NAME,
-      order: resolveOrder(ctx.systemPrompt),
-      text: cfg.protocol,
-    }),
-  )
+  ctx.effect(() => {
+    const owned = new Map()
+
+    const offCreated = ctx.on('agent/created', (event) => {
+      const agent = event?.agent
+      if (!agent) return
+      if (isSubagent(agent)) return
+
+      const scoped = agent.ctx
+      const systemPrompt = scoped?.systemPrompt
+      const effect = scoped?.effect
+      if (typeof systemPrompt?.section !== 'function' || typeof effect !== 'function') {
+        try {
+          ctx.logger?.warn?.('[demand-pipeline-auto] 该 agent 无 systemPrompt 作用域，跳过注入')
+        } catch {
+          /* 日志不可用不影响主流程 */
+        }
+        return
+      }
+
+      const dispose = effect(() =>
+        systemPrompt.section({
+          name: SECTION_NAME,
+          order: resolveOrder(systemPrompt),
+          text: cfg.protocol,
+          interpolate: false,
+        }),
+      )
+      owned.set(agent, dispose)
+    })
+
+    const offDisposed = ctx.on('agent/disposed', (event) => {
+      const agent = event?.agent
+      const dispose = owned.get(agent)
+      if (!dispose) return
+      owned.delete(agent)
+      try {
+        dispose()
+      } catch {
+        /* 已释放 */
+      }
+    })
+
+    return () => {
+      try {
+        offCreated?.()
+      } catch {
+        /* noop */
+      }
+      try {
+        offDisposed?.()
+      } catch {
+        /* noop */
+      }
+      for (const dispose of owned.values()) {
+        try {
+          dispose()
+        } catch {
+          /* noop */
+        }
+      }
+      owned.clear()
+    }
+  })
 }
