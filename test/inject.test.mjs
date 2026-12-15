@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { apply } from '../index.js'
+import { apply, classifyProject } from '../index.js'
 
 function toolRegistry(names) {
   return {
@@ -85,5 +85,16 @@ assert.equal(inject({}, { header: {}, tools: baseTools }).count, 1)
   const r = inject({}, { header: { agentPreset: 'standard' }, tools: toolRegistry(['read', 'bash']) })
   assert.match(r.text, /派单工具：无/)
 }
+
+// 10. 项目档位映射（用于按项目规模伸缩阈值）
+assert.equal(classifyProject(0, 0), '')
+assert.equal(classifyProject(5, 1), '微型')
+assert.equal(classifyProject(9, 3), '微型')
+assert.equal(classifyProject(25, 1), '微型')
+assert.equal(classifyProject(30, 2), '小型')
+assert.equal(classifyProject(49, 2), '小型')
+assert.equal(classifyProject(50, 2), '中型')
+assert.equal(classifyProject(199, 2), '中型')
+assert.equal(classifyProject(200, 2), '大型')
 
 console.log('all tests passed')

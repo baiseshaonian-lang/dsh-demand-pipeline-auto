@@ -20,6 +20,9 @@
  * agent/created、SessionHeader.origin、interpolate）。
  */
 
+import { readdirSync } from 'node:fs'
+import { join } from 'node:path'
+
 export const inject = ['systemPrompt']
 
 const SECTION_NAME = 'demand-pipeline-auto:protocol'
@@ -45,7 +48,7 @@ const DEFAULT_PROTOCOL = `## 需求流水线协议（demand-pipeline-auto）
 
 由此选一条路径：A 完整派单 / B 只能派一层 / C 单机（自己扮演全部角色）/ D 只读受限（只出方案与补丁建议，不假装改了代码）。
 
-文末 §7 是插件运行时检测到的派单工具与深度，优先采信它，不必再试探。
+文末 §7 是插件运行时检测到的派单工具、深度与项目规模，优先采信它，不必再试探。
 
 ### 1. 判定（两段式）
 
@@ -57,18 +60,34 @@ R3 需按原型或设计稿逐项比对
 R4 影响既有用户的配置格式、数据格式或兼容性
 R5 用户明说重构、完整实现、大改
 
-第二段看工作量，无风险命中时：
+第二段看工作量，无风险命中时**先定项目档位**（§7 如果有「项目规模（自动统计）」，直接采信；没有就自己估）：
 
-- 简单：≤2 个文件且同模块，一眼或一条命令即可验证 —— 直接做，3 行汇报
-- 中等：3–5 个文件，或需跑测试/构建才能确认 —— 直接做，必须给变更清单与真实验证输出
-- 复杂：≥6 个文件，或跨 ≥2 个模块，或存在 ≥2 个可并行子任务
+| 档位 | 判据 |
+|---|---|
+| 微型 | 源文件 < 10，或仅 1 个模块且源文件 < 30 |
+| 小型 | 源文件 < 50 |
+| 中型 | 源文件 < 200 |
+| 大型 | 源文件 ≥ 200，或多包 / 多服务 |
+
+按项目档位套阈值（同一档位内文件数越少越简单）：
+
+| 项目档位 | 简单（≤，且同模块） | 复杂（≥，或跨模块） |
+|---|---|---|
+| 微型 | 3 个文件 | 8 个文件 |
+| 小型 | 2 个文件 | 6 个文件 |
+| 中型 | 1 个文件 | 5 个文件 |
+| 大型 | 1 个文件 | 3 个文件 |
+
+- 简单：还要 Q3 一眼或一条命令可验证 —— 直接做，3 行汇报
+- 中等：介于简单与复杂之间，或需跑测试/构建才能确认 —— 直接做，必须给变更清单与真实验证输出
+- 复杂：达到复杂阈值，或跨 ≥2 个模块，或存在 ≥2 个可并行子任务 —— 走流水线
 
 例外：**纯机械替换**（批量改名、统一替换字符串或 API 调用）不受文件数限制，可判中等——单点出错风险低且可用全局搜索验证。
 
 拿不准降一档。用户说「直接改」降档、说「按复杂流程走」升档，并在判定行注明来源。
 
 每个新需求的第一条回复首行输出：
-判定：简单 / 中等 / 复杂 ｜ 依据：… ｜ 预估：…
+判定：简单 / 中等 / 复杂 ｜ 项目档位：微型/小型/中型/大型 ｜ 依据：… ｜ 预估：…
 
 ### 2. 先判断上下文旅程
 
@@ -199,6 +218,75 @@ function capabilityText(agent) {
   return lines.length ? lines.join('\n') : ''
 }
 
+const CODE_EXT = /\.(m?[jt]sx?|cjs|cts|mts|py|go|rs|java|kt|swift|c|cc|cpp|h|hpp|cs|rb|php|vue|svelte)$/
+const SKIP_DIRS = new Set([
+  'node_modules', '.git', 'dist', 'build', 'out', 'coverage',
+  '.next', '.venv', 'vendor', 'target', '__pycache__',
+])
+const MAX_SCAN = 4000
+
+/** 把源文件数 / 模块数映射到项目档位；0 个文件返回空串。 */
+export function classifyProject(files, modules) {
+  if (typeof files !== 'number' || files <= 0) return ''
+  if (files < 10) return '微型'
+  if (modules === 1 && files < 30) return '微型'
+  if (files < 50) return '小型'
+  if (files < 200) return '中型'
+  return '大型'
+}
+
+function countModules(cwd) {
+  for (const dir of ['src', 'packages', 'modules']) {
+    try {
+      const list = readdirSync(join(cwd, dir), { withFileTypes: true })
+      const n = list.filter((d) => d.isDirectory()).length
+      if (n > 0) return n
+    } catch {
+      /* 目录不存在，试下一个 */
+    }
+  }
+  return 1
+}
+
+/**
+ * 扫描会话 cwd 的源文件规模，供判定阈值按项目档位伸缩。
+ * 最多扫描 MAX_SCAN 个条目，超限截断；读失败返回空串（模型自行判断）。
+ */
+function detectProject(agent) {
+  try {
+    const cwd = agent?.session?.header?.cwd
+    if (typeof cwd !== 'string' || cwd === '') return ''
+    let files = 0
+    let scanned = 0
+    const walk = (dir, depth) => {
+      if (depth > 8 || scanned > MAX_SCAN) return
+      let list
+      try {
+        list = readdirSync(dir, { withFileTypes: true })
+      } catch {
+        return
+      }
+      for (const d of list) {
+        if (scanned++ > MAX_SCAN) return
+        if (d.isDirectory()) {
+          if (SKIP_DIRS.has(d.name)) continue
+          walk(join(dir, d.name), depth + 1)
+        } else if (d.isFile() && CODE_EXT.test(d.name)) {
+          files++
+        }
+      }
+    }
+    walk(cwd, 0)
+    if (files === 0) return ''
+    const modules = countModules(cwd)
+    const tier = classifyProject(files, modules)
+    const truncated = scanned > MAX_SCAN ? '（扫描已截断）' : ''
+    return `- 项目规模（自动统计）：约 ${files}${truncated} 个源文件、${modules} 个模块 → 档位：${tier}`
+  } catch {
+    return ''
+  }
+}
+
 function readConfig(config) {
   const source = config && typeof config === 'object' ? config : {}
   const protocol = typeof source.protocol === 'string' ? source.protocol.trim() : ''
@@ -227,6 +315,8 @@ export function apply(ctx, config) {
       const preset = presetOf(agent)
       if (preset !== '' && cfg.skipPresets.includes(preset)) return
 
+      const project = detectProject(agent)
+
       const scoped = agent.ctx
       const systemPrompt = scoped?.systemPrompt
       const effect = scoped?.effect
@@ -244,9 +334,12 @@ export function apply(ctx, config) {
           name: SECTION_NAME,
           order: resolveOrder(systemPrompt),
           text: () => {
+            const lines = []
             const capability = capabilityText(agent)
-            if (capability === '') return cfg.protocol
-            return `${cfg.protocol}\n\n### 7. 本会话能力（运行时检测）\n\n${capability}`
+            if (capability !== '') lines.push(capability)
+            if (project !== '') lines.push(project)
+            if (lines.length === 0) return cfg.protocol
+            return `${cfg.protocol}\n\n### 7. 本会话能力与项目规模（运行时检测）\n\n${lines.join('\n')}`
           },
           interpolate: false,
         }),

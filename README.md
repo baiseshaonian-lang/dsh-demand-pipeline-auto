@@ -53,17 +53,21 @@ plugin_manager install_bundle target=<克隆路径>
 
 `skipPresets` 按会话记录的 `agentPreset` 判断：`minimal` 的 system prompt 被 `complete` 段接管，本协议本来就不会生效；`chat` 是纯对话 preset，注入编码协议没有意义。设成 `[]` 可对全部顶层会话注入。
 
-## 运行时能力检测
+## 运行时能力与项目规模检测
 
-注入文本末尾会附带 `§7 本会话能力`，由插件在每次模型请求时用代码读取当前 agent 实际可见的工具（`ctx.tools.getAll`）和 `SessionHeader.delegationDepth` 生成：
+注入文本末尾会附带 `§7 本会话能力与项目规模`，由插件用代码读取：
+
+- 当前 agent 实际可见的工具（`ctx.tools.getAll`）与 `SessionHeader.delegationDepth`
+- 会话 cwd 的源文件数与模块数（`src` / `packages` / `modules` 下的顶层目录），映射为项目档位（微型 / 小型 / 中型 / 大型）
 
 ```
 - 派单工具：subagent、spawn_tech_lead
 - 可中断子 agent：是
 - 当前派单深度：0
+- 项目规模（自动统计）：约 42 个源文件、3 个模块 → 档位：小型
 ```
 
-模型据此选执行路径（A 完整 / B 只能派一层 / C 单机），不用靠试探。读不到工具列表时自动省略这一段。PTC 根只列出 `run_code`，此时会标注「PTC 模式」而不是武断说没有派单工具。
+模型据此选执行路径（A 完整 / B 只能派一层 / C 单机）和**按项目档位伸缩的判定阈值**，不用靠试探。读不到工具列表或项目规模时自动省略对应行。PTC 根只列出 `run_code`，此时会标注「PTC 模式」而不是武断说没有派单工具。扫描上限 4000 个条目，超限会标「扫描已截断」。
 
 ## 与 skill 的关系
 
@@ -91,6 +95,7 @@ cp -R dsh-demand-pipeline/skill/. ~/.dsh/skills/demand-pipeline/
 
 ## 版本
 
+0.6.0 — 运行时检测新增项目规模：扫描会话 cwd 的源文件与模块数，映射为微型/小型/中型/大型档位并注入，判定阈值按档位伸缩。
 0.5.0 — 注入文本末尾附加运行时能力检测（可用派单工具 / 可中断 / 当前派单深度，由代码读取 `ctx.tools` 与 `SessionHeader.delegationDepth`）；新增 `test/inject.test.mjs` 回归测试（`npm test`）。
 0.4.0 — 新增 `skipPresets`（默认跳过 minimal / chat 的顶层会话）；协议段补 STATE.md 恢复指引；修正 README 中「装完立刻生效」的错误说法。
 0.3.0 — 适配 DSH 0.3.0-rc.2（声明 `engines.dsh`）；只向顶层会话注入、子 agent 自排除；协议注册加 `interpolate: false`；新增开工自检与四条降级路径、两段式判定与纯机械替换例外、三路 diff 取证。
