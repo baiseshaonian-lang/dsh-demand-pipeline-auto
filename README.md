@@ -35,7 +35,7 @@ git clone https://github.com/baiseshaonian-lang/dsh-demand-pipeline-auto.git
 plugin_manager install_bundle target=<克隆路径>
 ```
 
-装完**立刻生效，不需要重启**——这是它和 preset 类插件的关键区别。当前会话的下一次回复就会带上协议段。
+装完需要**完全退出 DSH 再打开**——Host 模块要重启才会加载，和 preset 类插件一样。重启后**不需要新开会话**：已有会话的下一次回复就会带上协议段。之后改 `index.js` 也要重启一次才生效。
 
 ## 配置
 
@@ -43,10 +43,13 @@ plugin_manager install_bundle target=<克隆路径>
 - id: demand-pipeline-auto
   name: 'dsh-demand-pipeline-auto'
   config:
-    enabled: true      # 设 false 可整体关闭
-    protocol: |        # 可选：完全覆盖内置协议文本
+    enabled: true            # 设 false 可整体关闭
+    skipPresets: [minimal, chat]   # 跳过这些 preset 的顶层会话；默认就是这两个
+    protocol: |              # 可选：完全覆盖内置协议文本
       ...
 ```
+
+`skipPresets` 按会话记录的 `agentPreset` 判断：`minimal` 的 system prompt 被 `complete` 段接管，本协议本来就不会生效；`chat` 是纯对话 preset，注入编码协议没有意义。设成 `[]` 可对全部顶层会话注入。
 
 ## 与 skill 的关系
 
@@ -56,8 +59,8 @@ plugin_manager install_bundle target=<克隆路径>
 
 ```bash
 git clone https://github.com/baiseshaonian-lang/dsh-demand-pipeline.git
-mkdir -p ~/.dsh/skills
-cp -r dsh-demand-pipeline/skill ~/.dsh/skills/demand-pipeline
+mkdir -p ~/.dsh/skills/demand-pipeline
+cp -R dsh-demand-pipeline/skill/. ~/.dsh/skills/demand-pipeline/
 ```
 
 ## 已知限制
@@ -74,6 +77,7 @@ cp -r dsh-demand-pipeline/skill ~/.dsh/skills/demand-pipeline
 
 ## 版本
 
+0.4.0 — 新增 `skipPresets`（默认跳过 minimal / chat 的顶层会话）；协议段补 STATE.md 恢复指引；修正 README 中「装完立刻生效」的错误说法。
 0.3.0 — 适配 DSH 0.3.0-rc.2（声明 `engines.dsh`）；只向顶层会话注入、子 agent 自排除；协议注册加 `interpolate: false`；新增开工自检与四条降级路径、两段式判定与纯机械替换例外、三路 diff 取证。
 0.2.0 — 新增上下文旅程判定：萃取优先、动手前确认代码状态（`git status` / `git diff --stat`）、记忆与代码冲突的裁决顺序。
 0.1.0 — 首个版本，注入判定协议与复杂流程步骤。

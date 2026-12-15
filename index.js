@@ -13,7 +13,8 @@
  *      未知变量会导致整个会话发不出模型请求。
  *
  * 已知边界：若当前 preset 声明了 complete: true 的 persona 段（例如 Minimal），
- * 它成为唯一 prompt section，本协议被排除，不会生效。
+ * 它成为唯一 prompt section，本协议被排除，不会生效。默认再跳过 minimal / chat
+ * 两个 preset 的顶层会话（config.skipPresets 可改）。
  *
  * 兼容性：DSH 0.3.0-rc.2（同时兼容 0.2.2 系列用到的 API：systemPrompt.section、
  * agent/created、SessionHeader.origin、interpolate）。
@@ -23,6 +24,9 @@ export const inject = ['systemPrompt']
 
 const SECTION_NAME = 'demand-pipeline-auto:protocol'
 const FALLBACK_ORDER = 89
+// 这些 preset 不属于编码协作场景（纯对话 / 极简），或其 system prompt 本身
+// 被 complete 段接管，注入协议没有意义甚至有害。可用 config.skipPresets 覆盖。
+const DEFAULT_SKIP_PRESETS = ['minimal', 'chat']
 
 const DEFAULT_PROTOCOL = `## 需求流水线协议（demand-pipeline-auto）
 
@@ -75,6 +79,8 @@ R5 用户明说重构、完整实现、大改
 动手前必须跑 git status 和 git diff --stat 确认现状。凭记忆说「我上次改过 X」是禁止的。冲突裁决：代码 > 产物文件 > 对话记忆。
 
 ### 3. 复杂需求怎么做
+
+先建产物目录与 STATE.md（阶段 / 在跑 agent / 已完成验收项），里程碑后更新；上下文被压缩或会话恢复时先读它，不要重复派单。
 
 1. 项目摸底：读元信息（README / AGENTS.md / manifest / 目录结构）+ 与需求直接相关的入口及其一层调用方，产出 pm-recon（≤20 行）。不扫全库、不读测试与 vendored 代码、不懂的标为未知。
 2. 派需求梳理专员，产出《需求规格书》与《项目认知简报》两份，都落盘到产物目录。
@@ -139,12 +145,27 @@ function isSubagent(agent) {
   }
 }
 
+/** 读取会话记录的 preset id；读不到返回空串（仍按顶层会话注入）。 */
+function presetOf(agent) {
+  try {
+    const header = agent?.session?.header ?? agent?.session?.meta
+    if (!header || typeof header !== 'object') return ''
+    return typeof header.agentPreset === 'string' ? header.agentPreset : ''
+  } catch {
+    return ''
+  }
+}
+
 function readConfig(config) {
   const source = config && typeof config === 'object' ? config : {}
   const protocol = typeof source.protocol === 'string' ? source.protocol.trim() : ''
+  const skipPresets = Array.isArray(source.skipPresets)
+    ? source.skipPresets.filter((x) => typeof x === 'string')
+    : DEFAULT_SKIP_PRESETS
   return {
     enabled: source.enabled !== false,
     protocol: protocol === '' ? DEFAULT_PROTOCOL : source.protocol,
+    skipPresets,
   }
 }
 
@@ -159,6 +180,9 @@ export function apply(ctx, config) {
       const agent = event?.agent
       if (!agent) return
       if (isSubagent(agent)) return
+
+      const preset = presetOf(agent)
+      if (preset !== '' && cfg.skipPresets.includes(preset)) return
 
       const scoped = agent.ctx
       const systemPrompt = scoped?.systemPrompt

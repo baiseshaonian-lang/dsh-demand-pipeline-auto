@@ -1,7 +1,10 @@
-# 需求流水线自动模式 —— 把执行协议注入 system prompt，
-# 对 profile 内所有会话生效，无需新开会话或切换 preset。
+# 需求流水线自动模式 —— 把执行协议注入顶层会话的 system prompt，
+# 无需新开会话或切换 preset。子 agent 不注入；minimal / chat 默认跳过。
 - insert:
     - id: demand-pipeline-auto
       name: 'dsh-demand-pipeline-auto'
       config:
         enabled: true
+        skipPresets:
+          - minimal
+          - chat
