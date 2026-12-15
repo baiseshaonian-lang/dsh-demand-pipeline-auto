@@ -45,6 +45,8 @@ const DEFAULT_PROTOCOL = `## 需求流水线协议（demand-pipeline-auto）
 
 由此选一条路径：A 完整派单 / B 只能派一层 / C 单机（自己扮演全部角色）/ D 只读受限（只出方案与补丁建议，不假装改了代码）。
 
+文末 §7 是插件运行时检测到的派单工具与深度，优先采信它，不必再试探。
+
 ### 1. 判定（两段式）
 
 第一段看风险，命中任一直接判复杂，与文件数无关：
@@ -156,6 +158,47 @@ function presetOf(agent) {
   }
 }
 
+/**
+ * 运行时能力：读取本 agent 实际可见的工具与派单深度，
+ * 让模型不必猜「本会话有没有 subagent、能派几层」。
+ * 检测失败时返回空串；PTC 根只列出 run_code，因此不武断说「无」。
+ */
+function capabilityText(agent) {
+  const lines = []
+  try {
+    const registry = agent?.ctx?.tools
+    const defs = typeof registry?.getAll === 'function' ? registry.getAll(agent) : undefined
+    if (Array.isArray(defs) && defs.length > 0) {
+      const names = defs.map((d) => d?.name).filter((n) => typeof n === 'string')
+      const spawn = names.filter((n) => n.startsWith('spawn_')).sort()
+      const parts = []
+      if (names.includes('subagent')) parts.push('subagent')
+      parts.push(...spawn)
+      if (names.includes('subagent_fork')) parts.push('subagent_fork')
+      if (parts.length > 0) {
+        lines.push(`- 派单工具：${parts.join('、')}`)
+      } else if (names.includes('run_code')) {
+        lines.push('- 派单工具：PTC 模式（经 run_code 调用，未逐个列出）')
+      } else {
+        lines.push('- 派单工具：无 —— 走 C 单机路径，不要尝试派单')
+      }
+      if (names.includes('interrupt_agent')) lines.push('- 可中断子 agent：是')
+      else lines.push('- 可中断子 agent：否（派长任务前自己拆小步）')
+    }
+  } catch {
+    /* 读取工具列表失败：不写这一段，按协议自行确认 */
+  }
+  try {
+    const header = agent?.session?.header ?? agent?.session?.meta
+    if (header && typeof header.delegationDepth === 'number') {
+      lines.push(`- 当前派单深度：${header.delegationDepth}`)
+    }
+  } catch {
+    /* noop */
+  }
+  return lines.length ? lines.join('\n') : ''
+}
+
 function readConfig(config) {
   const source = config && typeof config === 'object' ? config : {}
   const protocol = typeof source.protocol === 'string' ? source.protocol.trim() : ''
@@ -200,7 +243,11 @@ export function apply(ctx, config) {
         systemPrompt.section({
           name: SECTION_NAME,
           order: resolveOrder(systemPrompt),
-          text: cfg.protocol,
+          text: () => {
+            const capability = capabilityText(agent)
+            if (capability === '') return cfg.protocol
+            return `${cfg.protocol}\n\n### 7. 本会话能力（运行时检测）\n\n${capability}`
+          },
           interpolate: false,
         }),
       )

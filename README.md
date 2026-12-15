@@ -23,6 +23,8 @@
 
 两者可以同时装。装了 auto 之后，普通会话也会遵循判定与交付协议。
 
+注意：在 `dsh-demand-pipeline` 的 preset 会话里会同时收到 preset persona 和本协议，内容是兼容的，但会重复。介意的话可以把 `demand-pipeline` 加入 `skipPresets`。
+
 ## 安装
 
 ```bash
@@ -51,6 +53,18 @@ plugin_manager install_bundle target=<克隆路径>
 
 `skipPresets` 按会话记录的 `agentPreset` 判断：`minimal` 的 system prompt 被 `complete` 段接管，本协议本来就不会生效；`chat` 是纯对话 preset，注入编码协议没有意义。设成 `[]` 可对全部顶层会话注入。
 
+## 运行时能力检测
+
+注入文本末尾会附带 `§7 本会话能力`，由插件在每次模型请求时用代码读取当前 agent 实际可见的工具（`ctx.tools.getAll`）和 `SessionHeader.delegationDepth` 生成：
+
+```
+- 派单工具：subagent、spawn_tech_lead
+- 可中断子 agent：是
+- 当前派单深度：0
+```
+
+模型据此选执行路径（A 完整 / B 只能派一层 / C 单机），不用靠试探。读不到工具列表时自动省略这一段。PTC 根只列出 `run_code`，此时会标注「PTC 模式」而不是武断说没有派单工具。
+
 ## 与 skill 的关系
 
 插件里的协议是**常驻摘要**，完整规则在 `demand-pipeline` skill 及其 references 里。两者冲突时以 skill 为准。
@@ -77,6 +91,7 @@ cp -R dsh-demand-pipeline/skill/. ~/.dsh/skills/demand-pipeline/
 
 ## 版本
 
+0.5.0 — 注入文本末尾附加运行时能力检测（可用派单工具 / 可中断 / 当前派单深度，由代码读取 `ctx.tools` 与 `SessionHeader.delegationDepth`）；新增 `test/inject.test.mjs` 回归测试（`npm test`）。
 0.4.0 — 新增 `skipPresets`（默认跳过 minimal / chat 的顶层会话）；协议段补 STATE.md 恢复指引；修正 README 中「装完立刻生效」的错误说法。
 0.3.0 — 适配 DSH 0.3.0-rc.2（声明 `engines.dsh`）；只向顶层会话注入、子 agent 自排除；协议注册加 `interpolate: false`；新增开工自检与四条降级路径、两段式判定与纯机械替换例外、三路 diff 取证。
 0.2.0 — 新增上下文旅程判定：萃取优先、动手前确认代码状态（`git status` / `git diff --stat`）、记忆与代码冲突的裁决顺序。
